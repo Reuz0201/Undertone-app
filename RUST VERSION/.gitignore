@@ -1,0 +1,13 @@
+/target/
+/dist/
+/publish/
+/Undertone-win-x64/
+/app/gen/
+/media/android/.tauri/
+/media/android/build/
+/media/android/.gradle/
+/media/permissions/
+*.jks
+.env
+# в корне репозитория спрятаны все папки bin/, а эта с исходником
+!/core/src/bin/

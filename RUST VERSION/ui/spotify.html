@@ -1,0 +1,30 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Undertone · Spotify</title></head>
+<body>
+<script type="module">
+// Официальный Web Playback SDK. Токен берёт у приложения, сама страница ничего не хранит.
+import { call, on, listen } from './js/api.js';
+const post = m => call('sdk', m).catch(() => {});
+let player = null;
+const state = s => {
+  if (!s) return;
+  const t = s.track_window?.current_track;
+  post({ type: 'state', paused: s.paused, position: s.position, duration: s.duration, trackId: t?.id, kind: t?.type, linked: t?.linked_from?.id, prev: (s.track_window?.previous_tracks || []).map(x => x.id) });
+};
+const widevine = () => navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{ initDataTypes: ['cenc'], audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"' }] }]).then(() => true, () => false);
+on('sdk-cmd', c => { if (!player) return; ({ pause: () => player.pause(), resume: () => player.resume(), seek: () => player.seek(c.ms), volume: () => player.setVolume(c.v) })[c.cmd]?.(); });
+window.onSpotifyWebPlaybackSDKReady = async () => {
+  if (!await widevine()) return post({ type: 'error', kind: 'drm', message: 'Widevine недоступен' });
+  player = new Spotify.Player({ name: 'Undertone', volume: .35, getOAuthToken: async cb => { try { cb((await call('sdk', { type: 'needToken' })).token); } catch { /* ядро само покажет вход */ } } });
+  player.addListener('ready', d => post({ type: 'ready', deviceId: d.device_id }));
+  player.addListener('not_ready', () => post({ type: 'notReady' }));
+  for (const k of ['initialization_error', 'authentication_error', 'account_error', 'playback_error']) player.addListener(k, e => post({ type: 'error', kind: k, message: e.message }));
+  player.addListener('autoplay_failed', () => post({ type: 'error', kind: 'autoplay', message: '' }));
+  player.addListener('player_state_changed', state);
+  setInterval(async () => { const s = await player.getCurrentState(); if (s && !s.paused) state(s); }, 3000);
+  if (!await player.connect()) post({ type: 'error', kind: 'connect', message: 'connect() = false' });
+};
+await listen();
+const s = document.createElement('script'); s.src = 'https://sdk.scdn.co/spotify-player.js'; s.onerror = () => post({ type: 'error', kind: 'connect', message: 'SDK не загрузился' }); document.head.append(s);
+</script>
+</body></html>

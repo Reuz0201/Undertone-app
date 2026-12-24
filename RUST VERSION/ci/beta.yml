@@ -1,0 +1,62 @@
+# Бета из открытого pull request: pre-release с версией X.Y.Z.N. От каждого PR живёт только последняя бета.
+name: Beta
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, closed]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: beta-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  PR: ${{ github.event.pull_request.number }}
+
+jobs:
+  version:
+    # чужие форки не публикуем: их код не должен попасть к бета-тестерам без проверки
+    if: github.event.action != 'closed' && !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        run: |
+          tag=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>/dev/null || true)
+          [[ "$tag" =~ ^v?([0-9]+\.[0-9]+\.[0-9]+)$ ]] && base="${BASH_REMATCH[1]}" || base=0.0.0
+          echo "version=$base.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+    secrets: inherit
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    env:
+      V: ${{ needs.version.outputs.version }}
+      TITLE: ${{ github.event.pull_request.title }}
+      BODY: ${{ github.event.pull_request.body }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: |
+          for t in $(gh release list --limit 100 --json tagName,isPrerelease --jq '.[] | select(.isPrerelease) | .tagName' | grep -- "-beta.pr$PR\$"); do gh release delete "$t" --cleanup-tag --yes; done
+          printf '%s\n\n_Бета из pull request #%s, может содержать ошибки._\n' "${BODY:-$TITLE}" "$PR" > notes.md
+          gh release create "v$V-beta.pr$PR" dist/* --prerelease --latest=false --target "${{ github.event.pull_request.head.sha }}" --title "Бета $V · #$PR $TITLE" --notes-file notes.md
+
+  cleanup:
+    if: github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - run: for t in $(gh release list --limit 100 --json tagName,isPrerelease --jq '.[] | select(.isPrerelease) | .tagName' | grep -- "-beta.pr$PR\$"); do gh release delete "$t" --cleanup-tag --yes; done

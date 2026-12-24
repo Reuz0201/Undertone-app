@@ -1,0 +1,15 @@
+[package]
+name = "undertone-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+links = "tauri-plugin-undertone-media"
+description = "Плеер в шторке Android: служба, уведомление, кнопки наушников"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2.13", default-features = false }
+
+[build-dependencies]
+tauri-plugin = { version = "2.8", features = ["build"] }

@@ -1,0 +1,143 @@
+# Общая сборка: exe для Windows и apk для Android. Её вызывают release.yml и beta.yml.
+#
+# Настройки репозитория (Settings → Secrets and variables → Actions), все необязательные:
+#   UPDATE_SIGNING_KEY (секрет), UPDATE_PUBLIC_KEY (переменная) — подпись обновлений, те же, что у версии на C#
+#   ANDROID_KEYSTORE (секрет, base64 файла .jks) и ANDROID_KEYSTORE_PASSWORD (секрет) — подпись apk, см. tools/new-android-key.ps1.
+#     Без них apk соберётся с разовым ключом: поставить можно, но обновить поверх такой же сборкой — нет.
+#   SPOTIFY_CLIENT_ID, SOUNDCLOUD_CLIENT_ID, SOUNDCLOUD_CLIENT_SECRET (секреты) — ключи приложений, если хочешь вшить их
+name: Build
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+
+env:
+  # папка с проектом; переедет в корень репозитория — поставь точку
+  DIR: "RUST VERSION"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: RUST VERSION
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ env.DIR }}
+      - name: Тесты ядра
+        run: cargo test -p undertone-core --lib
+      - name: Сборка
+        env:
+          UNDERTONE_VERSION: ${{ inputs.version }}
+          UNDERTONE_UPDATE_REPO: ${{ github.repository }}
+          UNDERTONE_UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+          SPOTIFY_CLIENT_ID: ${{ secrets.SPOTIFY_CLIENT_ID }}
+          SOUNDCLOUD_CLIENT_ID: ${{ secrets.SOUNDCLOUD_CLIENT_ID }}
+          SOUNDCLOUD_CLIENT_SECRET: ${{ secrets.SOUNDCLOUD_CLIENT_SECRET }}
+        run: cargo build --release -p undertone --features tauri/custom-protocol
+      - name: Архив, сумма и подпись
+        shell: pwsh
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          New-Item -ItemType Directory publish, dist | Out-Null
+          Copy-Item target\release\Undertone.exe publish\
+          Compress-Archive -Path publish\* -DestinationPath dist\Undertone-win-x64.zip
+          $hash = (Get-FileHash dist\Undertone-win-x64.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  Undertone-win-x64.zip" | Set-Content -Encoding ascii dist\Undertone-win-x64.zip.sha256
+          if ($env:UPDATE_SIGNING_KEY) {
+            $ecdsa = [System.Security.Cryptography.ECDsa]::Create()
+            $ecdsa.ImportFromPem($env:UPDATE_SIGNING_KEY)
+            $sig = $ecdsa.SignData([IO.File]::ReadAllBytes((Resolve-Path 'dist\Undertone-win-x64.zip')), [System.Security.Cryptography.HashAlgorithmName]::SHA256)
+            [Convert]::ToBase64String($sig) | Set-Content -Encoding ascii dist\Undertone-win-x64.zip.sig
+          }
+      - name: Установщик
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc "/DAppVersion=${{ inputs.version }}" "/DSourceDir=$PWD\publish" "/O$PWD\dist" installer\Undertone.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup упал' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: ${{ env.DIR }}/dist/*
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: /home/runner/ut
+    steps:
+      - uses: actions/checkout@v4
+      # инструменты Android не любят пробелы в пути
+      - name: Копия без пробела в имени папки
+        working-directory: ${{ github.workspace }}
+        run: mkdir -p /home/runner/ut && cp -r "$DIR/." /home/runner/ut/
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, armv7-linux-androideabi
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: /home/runner/ut
+          key: android
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli@2
+      - name: Android SDK и NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - name: Проект Android
+        run: |
+          # gen/android создаётся заново: в репозитории только наш код (media/android)
+          (cd app && cargo tauri android init --ci && cargo tauri icon icons/app-icon.png)
+      - name: Сборка apk
+        env:
+          UNDERTONE_VERSION: ${{ inputs.version }}
+          UNDERTONE_UPDATE_REPO: ${{ github.repository }}
+          SPOTIFY_CLIENT_ID: ${{ secrets.SPOTIFY_CLIENT_ID }}
+          SOUNDCLOUD_CLIENT_ID: ${{ secrets.SOUNDCLOUD_CLIENT_ID }}
+          SOUNDCLOUD_CLIENT_SECRET: ${{ secrets.SOUNDCLOUD_CLIENT_SECRET }}
+        run: |
+          # номер сборки растёт с каждой версией: Android ставит поверх только больший
+          IFS=. read -r a b c n <<< "${{ inputs.version }}"
+          code=$((a * 100000000 + b * 1000000 + c * 10000 + ${n:-0} % 10000))
+          cd app
+          cargo tauri android build --apk --target aarch64 --target armv7 --config "{\"version\":\"$a.$b.$c${n:+-$n}\",\"bundle\":{\"android\":{\"versionCode\":$code}}}"
+      - name: Подпись apk
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          mkdir -p dist
+          if [ -n "$KEYSTORE" ]; then
+            echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/key.jks"
+          else
+            PASS=undertone
+            keytool -genkeypair -keystore "$RUNNER_TEMP/key.jks" -storepass "$PASS" -keypass "$PASS" -alias undertone -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Undertone"
+            echo "::warning::Нет ANDROID_KEYSTORE: apk подписан разовым ключом, обновить его следующей сборкой не выйдет"
+          fi
+          T="$ANDROID_HOME/build-tools/35.0.0"
+          APK=$(find app/gen/android/app/build/outputs/apk -name '*release*.apk' | head -1)
+          "$T/zipalign" -p -f 4 "$APK" "$RUNNER_TEMP/aligned.apk"
+          "$T/apksigner" sign --ks "$RUNNER_TEMP/key.jks" --ks-pass "pass:$PASS" --out dist/Undertone-android.apk "$RUNNER_TEMP/aligned.apk"
+          "$T/apksigner" verify --print-certs dist/Undertone-android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: /home/runner/ut/dist/Undertone-android.apk
+          if-no-files-found: error

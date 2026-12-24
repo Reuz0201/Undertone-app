@@ -1,0 +1,46 @@
+# Релиз по тегу: git tag v5.0.0 && git push origin v5.0.0
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Тег должен быть вида v1.2.3"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+    secrets: inherit
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      V: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Заметки из CHANGELOG.md и публикация
+        run: |
+          awk -v v="$V" '$0 ~ "^## "v"[ \t\r]*$" {f=1; next} /^## / {f=0} f' "RUST VERSION/CHANGELOG.md" > notes.md
+          printf '\n\n**Windows:** скачай `Undertone-Setup-%s.exe` или распакуй `Undertone-win-x64.zip` в свою папку.\n**Android 8+:** `Undertone-android.apk`.\n' "$V" >> notes.md
+          gh release create "v$V" dist/* --title "Undertone $V" --notes-file notes.md

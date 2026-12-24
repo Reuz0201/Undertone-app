@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = ["core", "app", "media"]
+
+[workspace.package]
+version = "5.0.1"
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+# звук и анализ должны успевать в реальном времени даже в отладочной сборке
+[profile.dev.package."*"]
+opt-level = 3
