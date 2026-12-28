@@ -328,7 +328,7 @@ impl App {
             s.prefetch_gen += 1;
             let mut n = s.settings.prefetch_count.min(3);
             if s.settings.dj_mode && !s.room.inside {
-                n = n.max(if s.settings.dj_smart_order { s.settings.dj_look_ahead } else { 1 });
+                n = n.max(if !s.settings.dj_auto && s.settings.dj_smart_order { s.settings.dj_look_ahead } else { 1 });
             }
             (s.prefetch_gen, s.queue.peek_ahead(n))
         };
@@ -762,22 +762,38 @@ impl App {
             s.gen
         };
         let gain = self.gain(&next);
+        let (outbinding,inbinding)=if plan.auto.is_some()&&plan.matched&&plan.in_delay==0.0{
+            let s=self.st.lock();
+            (s.queue.current().filter(|t|t.origin()==Origin::Local).and_then(|t|s.dj.stem_bindings.get(&t.id).cloned().map(|b|(t.id.clone(),b))),
+             if next.origin()==Origin::Local{s.dj.stem_bindings.get(&next.id).cloned()}else{None})
+        }else{(None,None)};
+        let outbinding=outbinding.and_then(|(id,b)|self.local.path(&id).map(|p|(p,b)));
         self.spawn(|a| async move {
-            let secs = next.seconds();
-            let src = tokio::task::spawn_blocking(move || TrackSource::file(&path, secs)).await;
-            let mut s = a.st.lock();
-            // пока открывали, трек или план сменились
-            if s.gen != gen || s.prepared.as_ref().is_none_or(|p| p.id != next.id || p.plan != plan) {
-                return;
-            }
-            let ok = match src {
-                Ok(Ok(src)) => a.engine.prepare(src, &next.id, gain, plan),
-                _ => false,
+            let secs=next.seconds();
+            let stem_rate_ok=(plan.rate-1.0).abs()<=0.02;
+            let src=tokio::task::spawn_blocking(move||{
+                let master=TrackSource::file(&path,secs)?;
+                let incoming=if stem_rate_ok{inbinding.and_then(|b|b.open_for(&path).ok())}else{None};
+                let outgoing=if stem_rate_ok{outbinding.and_then(|(p,b)|b.open_for(&p).ok())}else{None};
+                Ok::<_,String>((master,outgoing,incoming))
+            }).await;
+            let mut s=a.st.lock();
+            if s.gen!=gen||s.prepared.as_ref().is_none_or(|p|p.id!=next.id||p.plan!=plan){return;}
+            let ok=match src{
+                Ok(Ok((src,outgoing,incoming)))=>{
+                    let mut actual=plan.clone();
+                    if outgoing.is_some()||incoming.is_some(){
+                        // Keep shared resampling phases; avoid independently
+                        // WSOLA-stretching separated parts. Only <=2% retime.
+                        actual.key_lock=false;
+                        if let Some(info)=&mut actual.auto{info.source="stems";}
+                    }
+                    if let Some(p)=s.prepared.as_mut(){p.plan=actual.clone();}
+                    a.engine.prepare(src,&next.id,gain,actual,outgoing,incoming)
+                },
+                _=>false
             };
-            if !ok {
-                s.prepared = None;
-                s.prepare_failed = Some(next.id);
-            }
+            if !ok {s.prepared=None;s.prepare_failed=Some(next.id);}
         });
     }
 

@@ -78,7 +78,11 @@ async fn viz(mode: u8, n: usize) -> tauri::ipc::Response {
     tauri::ipc::Response::new(core().map(|a| a.viz(mode, n)).unwrap_or_default())
 }
 #[tauri::command]
-async fn shell(app: AppHandle, what: String, arg: Value) -> Result<Value, String> {
+async fn shell(app: AppHandle, window: tauri::WebviewWindow, what: String, arg: Value) -> Result<Value, String> {
+    if matches!(what.as_str(),"dj_stems_choose"|"dj_stems_clear"){
+        let trusted=window.label()=="main"&&window.url().ok().is_some_and(|u|matches!((u.scheme(),u.host_str()),("http"|"https",Some("tauri.localhost"))|("tauri",Some("localhost")))&&matches!(u.path(),"/"|"/index.html"));
+        if !trusted{return Err("Подключать дорожки можно только из основного окна Undertone".into());}
+    }
     os::shell(&app, &what, arg).await
 }
 

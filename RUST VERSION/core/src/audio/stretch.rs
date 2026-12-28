@@ -17,7 +17,8 @@ pub struct Stretch {
     tail: Option<u64>,
     out: VecDeque<f32>,
     /// Из какого места входа взят каждый кусок out: (кадров осталось, начало).
-    marks: VecDeque<(usize, u64)>,
+    marks: VecDeque<(usize, f64)>, // remaining output frames, source rate
+    played: f64,
     ended: bool,
 }
 
@@ -39,6 +40,7 @@ impl Stretch {
             tail: None,
             out: VecDeque::new(),
             marks: VecDeque::new(),
+            played: 0.0,
             ended: false,
         }
     }
@@ -62,6 +64,7 @@ impl Stretch {
         self.inp.clear();
         self.out.clear();
         self.marks.clear();
+        self.played=0.0;
         self.base = 0;
         self.want = 0.0;
         self.tail = None;
@@ -69,10 +72,9 @@ impl Stretch {
     }
     /// Входной кадр (с последнего reset), который прозвучит следующим.
     pub fn time(&self) -> f64 {
-        match self.marks.front() {
-            Some((_, at)) => *at as f64,
-            None => self.tail.map(|t| t as f64).unwrap_or(self.want),
-        }
+        // Source-equivalent clock follows consumed output, not the WSOLA
+        // correlation offset that can jump backward at grain boundaries.
+        self.played
     }
     pub fn pull(&mut self, out: &mut [f32]) -> usize {
         while self.out.len() < out.len() && self.step() {}
@@ -85,7 +87,7 @@ impl Stretch {
             let Some(m) = self.marks.front_mut() else { break };
             let k = left.min(m.0);
             m.0 -= k;
-            m.1 += k as u64;
+            self.played += k as f64 * m.1;
             left -= k;
             if m.0 == 0 {
                 self.marks.pop_front();
@@ -131,6 +133,7 @@ impl Stretch {
                     return false;
                 }
                 self.emit(tail, n);
+                if let Some(mark)=self.marks.back_mut(){mark.1=1.0;}
                 self.tail = Some(have);
                 self.want = have as f64;
                 return true;
@@ -146,7 +149,7 @@ impl Stretch {
                 self.out.push_back(self.inp[t + k] * (1.0 - w) + self.inp[s + k] * w);
             }
         }
-        self.marks.push_back((self.overlap, start));
+        self.marks.push_back((self.overlap, self.rate));
         let body = self.seq - self.overlap * 2;
         self.emit(start + self.overlap as u64, body);
         self.tail = Some(start + (self.seq - self.overlap) as u64);
@@ -157,7 +160,7 @@ impl Stretch {
     fn emit(&mut self, from: u64, n: usize) {
         let i = self.frame(from);
         self.out.extend(&self.inp[i..i + n * 2]);
-        self.marks.push_back((n, from));
+        self.marks.push_back((n, self.rate));
     }
     fn advance(&mut self, frames: usize) {
         if self.glide != 0.0 {
@@ -263,5 +266,20 @@ mod tests {
         let mut b = vec![0f32; 96000];
         assert_eq!(s.pull(&mut b), 48000);
         assert!((s.time() - 48000.0 * 1.05).abs() < 900.0, "{}", s.time());
+    }
+    #[test]
+    fn sample_clock_small_blocks(){
+        for rate in [0.93,1.07]{
+            let mut s=Stretch::new(48000,rate);
+            s.push(&sine(190.0,48000*5));
+            let mut buf=vec![0.0;256];
+            let mut count=0usize;let mut previous=0.0f64;let mut max_error=0.0f64;let mut backwards=0usize;
+            for _ in 0..1000 {
+                let n=s.pull(&mut buf);if n==0{break;}count+=n;
+                let now=s.time();max_error=max_error.max((now-count as f64*rate).abs());if now<previous{backwards+=1;}previous=now;
+            }
+            println!("rate={rate} clock_max_error_ms={:.3} backwards={backwards}",max_error/48.0);
+            assert_eq!(backwards,0);assert!(max_error<0.01);
+        }
     }
 }

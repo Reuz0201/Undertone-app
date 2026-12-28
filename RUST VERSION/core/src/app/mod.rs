@@ -96,6 +96,10 @@ pub(crate) struct Prepared {
 }
 #[derive(Default)]
 pub(crate) struct DjState {
+    stem_bindings: HashMap<String,crate::dj::stems::StemBinding>,
+    stem_pending: Option<String>,
+    stem_nonce:u64,
+    stem_error: Option<String>,
     pending: HashSet<String>,
     failed: HashSet<String>,
     ordered_for: String,

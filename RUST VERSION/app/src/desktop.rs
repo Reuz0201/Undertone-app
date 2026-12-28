@@ -466,6 +466,31 @@ pub async fn shell(h: &AppHandle, what: &str, arg: Value) -> Result<Value, Strin
         }
         "pick-folder" => tauri::async_runtime::spawn_blocking(move || path(h.dialog().file().set_title("Папка с музыкой").blocking_pick_folder())).await.map_err(|e| e.to_string())?,
         "pick-file" => tauri::async_runtime::spawn_blocking(move || path(h.dialog().file().set_title("Где лежит soloist.exe").add_filter("Программа", &["exe"]).blocking_pick_file())).await.map_err(|e| e.to_string())?,
+        "dj_stems_choose" => {
+            let app=core().cloned().ok_or("Ядро не готово")?;
+            let view=app.dj_view();
+            if view["stems"]["eligible"].as_bool()!=Some(true){return Ok(json!({"ok":false,"message":"Для текущего трека нельзя подключить дорожки"}));}
+            let expected=view["cur"]["track"]["Id"].as_str().ok_or("Текущий трек отсутствует")?.to_owned();
+            let selected=tauri::async_runtime::spawn_blocking(move||{
+                let extensions=&["wav","flac","mp3","ogg","m4a","aac","opus"];
+                let instrumental=h.dialog().file().set_title("Выбери инструментальную дорожку текущего трека").add_filter("Аудиофайл",extensions).blocking_pick_file()?.into_path().ok()?;
+                let vocals=h.dialog().file().set_title("Выбери отдельную вокальную дорожку того же трека").add_filter("Аудиофайл",extensions).blocking_pick_file()?.into_path().ok()?;
+                Some((instrumental,vocals))
+            }).await.map_err(|_|"Не удалось открыть выбор дорожек")?;
+            match selected{
+                None=>json!({"ok":false,"canceled":true}),
+                Some((instrumental,vocals))=>match app.dj_bind_stems(&expected,instrumental,vocals).await{
+                    Ok(())=>json!({"ok":true}),
+                    Err(_)=>json!({"ok":false,"message":"Не удалось подключить дорожки. Проверь, что это две отдельные записи текущего трека."})
+                }
+            }
+        }
+        "dj_stems_clear" => {
+            let app=core().ok_or("Ядро не готово")?;
+            app.dj_clear_stems();
+            json!({"ok":true})
+        }
+
         "save-image" => {
             use base64::Engine;
             let data = base64::engine::general_purpose::STANDARD.decode(arg["data"].as_str().unwrap_or("")).map_err(|e| e.to_string())?;

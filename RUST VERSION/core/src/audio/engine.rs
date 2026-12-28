@@ -246,7 +246,7 @@ impl Engine {
         self.shared.flush_to.store(self.shared.written.load(Relaxed), Release);
     }
     /// Следующий трек с планом перехода. false — поздно или не к чему.
-    pub fn prepare(&self, src: TrackSource, key: &str, gain: f32, plan: Transition) -> bool {
+    pub fn prepare(&self, src: TrackSource, key: &str, gain: f32, plan: Transition,outgoing:Option<crate::dj::stems::StemSources>,incoming:Option<crate::dj::stems::StemSources>) -> bool {
         let mut c = self.core.lock();
         let rate = c.rate;
         if c.ended {
@@ -256,9 +256,10 @@ impl Engine {
         if plan.length > 0.0 && plan.cut && m.cur.time() > plan.mix_out - 0.05 {
             return false;
         }
-        m.set_next(Deck::new(src, key.into(), gain, rate), plan);
+        m.set_next(Deck::new(src, key.into(), gain, rate), plan,outgoing,incoming);
         true
     }
+    pub fn stems_active(&self)->bool{self.core.lock().mixer.as_ref().is_some_and(|m|m.stems_active())}
     pub fn cancel_next(&self) {
         let mut c = self.core.lock();
         // уже звучат оба — отменять поздно, слышен был бы обрыв

@@ -35,6 +35,8 @@ pub struct Settings {
     pub crossfade_seconds: i32,
     // DJ
     pub dj_mode: bool,
+    /// Автоматически выбирать параметры перехода, не меняя сохранённые ручные настройки.
+    pub dj_auto: bool,
     pub dj_bars: u32,
     pub dj_match_tempo: bool,
     pub dj_smart_order: bool,
@@ -108,6 +110,7 @@ impl Default for Settings {
             quality: 1,
             crossfade_seconds: -1,
             dj_mode: false,
+            dj_auto: false,
             dj_bars: 8,
             dj_match_tempo: true,
             dj_smart_order: true,
@@ -219,5 +222,14 @@ mod tests {
         assert_eq!(s.dj_bars, 16);
         assert!(s.patch("Nope", 1.into()).is_err());
         assert!(s.patch("DjMode", "да".into()).is_err());
+        assert!(!s.dj_auto);
+        s.patch("DjAuto", true.into()).unwrap();
+        assert!(s.dj_auto);
+        assert_eq!(s.dj_bars, 16);
+        let back:Settings=serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+        assert!(back.dj_auto);
+        assert_eq!(back.dj_bars,16);
+        assert!(!serde_json::from_str::<Settings>("{}").unwrap().dj_auto);
+        assert!(s.patch("DjAuto","yes".into()).is_err());
     }
 }

@@ -141,13 +141,6 @@ impl Deck {
         let want = out.len() / 2;
         let mut done = 0;
         while done < want {
-            if self.vari.2 != 0.0 {
-                self.vari.0 += self.vari.2 * 256.0;
-                if (self.vari.2 > 0.0) == (self.vari.0 >= self.vari.1) {
-                    self.vari = (self.vari.1, self.vari.1, 0.0);
-                }
-                self.sinc.set_step(self.natural() * self.vari.0);
-            }
             let n = match &mut self.stretch {
                 None => {
                     let lim = if self.vari.2 != 0.0 { (want - done).min(256) } else { want - done };
@@ -174,6 +167,13 @@ impl Deck {
                     n
                 }
             };
+            // Advance the rate glide only for frames actually rendered, not
+            // source refills or fixed 256-frame estimates of partial blocks.
+            if n>0&&self.vari.2!=0.0{
+                self.vari.0+=self.vari.2*n as f64;
+                if (self.vari.2>0.0)==(self.vari.0>=self.vari.1){self.vari=(self.vari.1,self.vari.1,0.0);}
+                self.sinc.set_step(self.natural()*self.vari.0);
+            }
             done += n;
             if done < want && n == 0 {
                 match self.fill_sinc()? {

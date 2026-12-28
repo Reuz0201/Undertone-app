@@ -3,7 +3,7 @@ use crate::audio::analyzer::fft;
 use crate::audio::filters::Biquad;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 pub const RATE: u32 = 22050;
 /// Длиннее — это уже сет или подкаст.
 pub const MAX_SECS: f64 = 15.0 * 60.0;
@@ -18,6 +18,10 @@ pub struct Analysis {
     /// 0 — ровного бита нет.
     pub bpm: f64,
     pub confidence: f64,
+    /// Fraction of locally salient 8-beat windows supporting the same grid.
+    pub grid_stability: f64,
+    /// Relative lead of the strongest beat accent over the runner-up.
+    pub downbeat_strength: f64,
     /// Какая-нибудь сильная доля; остальные — через 4 удара.
     pub downbeat: f64,
     /// Начало какой-нибудь музыкальной фразы (8 тактов).
@@ -40,7 +44,13 @@ pub struct Analysis {
 
 impl Analysis {
     pub fn has_beat(&self) -> bool {
-        self.bpm > 0.0
+        self.bpm.is_finite() && (45.0..=220.0).contains(&self.bpm)
+    }
+    pub fn reliable_beat(&self)->bool {
+        self.has_beat()&&self.confidence>=0.20&&self.grid_stability>=0.65&&self.downbeat.is_finite()
+    }
+    pub fn reliable_bar(&self)->bool{
+        self.reliable_beat()&&self.downbeat_strength>=0.055
     }
     pub fn beat(&self) -> f64 {
         if self.has_beat() { 60.0 / self.bpm } else { 0.5 }
@@ -289,14 +299,28 @@ fn tempo(f: &Features, fps: f64, a: &mut Analysis) {
     }
     let period = 60.0 * fps / bpm;
     // сильная доля — та из четырёх, где бас и атаки громче
-    let down = (0..4).max_by(|x, y| {
-        let s = |k: &i32| comb(&f.low, phase + *k as f64 * period, period * 4.0).sqrt() + 0.5 * comb(&low, phase + *k as f64 * period, period * 4.0);
-        s(x).total_cmp(&s(y))
-    });
+    // Compare local peaks against the final fitted grid over separate
+    // windows. Flat or syncopated/mutable tempo cannot masquerade as alignment.
+    let mut supported=0usize;let mut measured=0usize;
+    let beats=((n as f64-phase)/period).max(0.0) as usize;
+    for from in (0..beats.saturating_sub(7)).step_by(8){
+        let start=phase+from as f64*period;
+        let local=|offset:f64|(0..8).map(|k|at(&pe,start+k as f64*period+offset)).sum::<f64>()/8.0;
+        let steps=(period*0.25).ceil() as i32;
+        let (offset,peak)=(-steps..=steps).map(|k|k as f64).map(|o|(o,local(o))).max_by(|a,b|a.1.total_cmp(&b.1)).unwrap_or((0.0,0.0));
+        if peak<0.08{continue;}
+        measured+=1;
+        if offset.abs()/fps<=0.035 || local(0.0)>=peak*0.88{supported+=1;}
+    }
+    a.grid_stability=if measured>=2{supported as f64/measured as f64}else{0.0};
+    let mut accents=(0..4).map(|k|(k,comb(&f.low,phase+k as f64*period,period*4.0).sqrt()+0.5*comb(&low,phase+k as f64*period,period*4.0))).collect::<Vec<_>>();
+    accents.sort_by(|x,y|y.1.total_cmp(&x.1));
+    let down=accents[0].0;
+    a.downbeat_strength=((accents[0].1-accents[1].1)/accents[0].1.max(1e-9)).clamp(0.0,1.0);
     a.bpm = bpm;
     a.confidence = (conf as f64 * 1000.0).round() / 1000.0;
     // пик потока приходится на момент, когда атака вошла в окно; поправка проверена на синтетике
-    a.downbeat = (phase + down.unwrap_or(0) as f64 * period) / fps + 0.8 * FRAME as f64 / RATE as f64;
+    a.downbeat = (phase + down as f64 * period) / fps + 0.8 * FRAME as f64 / RATE as f64;
 }
 fn at(v: &[f32], p: f64) -> f64 {
     if p < 0.0 || p + 1.0 >= v.len() as f64 {
@@ -577,5 +601,17 @@ pub mod tests {
         assert_eq!(key_distance(&k(0, false), &k(9, true)), 1.0);
         assert_eq!(key_distance(&k(0, false), &k(7, false)), 1.0);
         assert!(key_distance(&k(0, false), &k(6, false)) >= 5.0);
+    }
+    #[test]
+    fn grid_quality_steady_vs_tempo_change(){
+        let x=song(124.0,0.37,48,4,4,0,false);
+        let a=analyze(&x);
+        println!("steady: BPM={:.4}, confidence={:.3}, stability={:.3}, downbeat={:.3}",a.bpm,a.confidence,a.grid_stability,a.downbeat_strength);
+        assert!(a.reliable_beat()&&a.reliable_bar());
+        let mut changed=song(124.0,0.37,24,0,0,0,false);
+        changed.extend(song(137.0,0.14,24,0,0,0,false));
+        let b=analyze(&changed);
+        println!("changed: BPM={:.4}, confidence={:.3}, stability={:.3}, downbeat={:.3}",b.bpm,b.confidence,b.grid_stability,b.downbeat_strength);
+        assert!(!b.reliable_beat() || !b.reliable_bar());
     }
 }

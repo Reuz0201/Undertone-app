@@ -3,7 +3,7 @@ resolver = "2"
 members = ["core", "app", "media"]
 
 [workspace.package]
-version = "5.0.1"
+version = "5.1.0"
 edition = "2021"
 license = "MIT"
 

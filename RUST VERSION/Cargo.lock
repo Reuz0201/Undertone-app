@@ -5272,7 +5272,7 @@ dependencies = [
 
 [[package]]
 name = "undertone"
-version = "5.0.1"
+version = "5.1.0"
 dependencies = [
  "base64 0.22.1",
  "parking_lot",
@@ -5294,7 +5294,7 @@ dependencies = [
 
 [[package]]
 name = "undertone-core"
-version = "5.0.1"
+version = "5.1.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -5337,7 +5337,7 @@ dependencies = [
 
 [[package]]
 name = "undertone-media"
-version = "5.0.1"
+version = "5.1.0"
 dependencies = [
  "serde",
  "serde_json",
