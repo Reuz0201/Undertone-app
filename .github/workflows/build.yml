@@ -65,7 +65,7 @@ jobs:
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
           & $iscc "/DAppVersion=${{ inputs.version }}" "/DSourceDir=$PWD\publish" "/O$PWD\dist" installer\Undertone.iss
           if ($LASTEXITCODE -ne 0) { throw 'Inno Setup упал' }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: ${{ env.DIR }}/dist/*
@@ -136,7 +136,7 @@ jobs:
           "$T/zipalign" -p -f 4 "$APK" "$RUNNER_TEMP/aligned.apk"
           "$T/apksigner" sign --ks "$RUNNER_TEMP/key.jks" --ks-pass "pass:$PASS" --out dist/Undertone-android.apk "$RUNNER_TEMP/aligned.apk"
           "$T/apksigner" verify --print-certs dist/Undertone-android.apk
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android
           path: /home/runner/ut/dist/Undertone-android.apk
